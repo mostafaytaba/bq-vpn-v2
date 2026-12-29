@@ -94,6 +94,7 @@ class MainActivity : HelperBaseComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         mainViewModel.onAction(MainAction.Initialize)
+        mainViewModel.onAction(MainAction.AutoImportFromUrl)
 
         checkAndRequestPermission(PermissionType.POST_NOTIFICATIONS) {}
     }

@@ -23,8 +23,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -39,7 +42,9 @@ import com.v2ray.ang.ui.compose.AppDivider
 import com.v2ray.ang.ui.compose.colorFabActive
 import com.v2ray.ang.ui.compose.colorFabInactiveDark
 import com.v2ray.ang.ui.compose.colorFabInactiveLight
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @Composable
 fun MainBottomBar(
@@ -50,6 +55,24 @@ fun MainBottomBar(
 ) {
     val scope = rememberCoroutineScope()
     val rotationAnim = remember { Animatable(0f) }
+
+    // bq VPN: connection uptime timer (transient presentation state, resets when disconnected).
+    var elapsedSeconds by remember { mutableStateOf(0) }
+    LaunchedEffect(isRunning) {
+        if (isRunning) {
+            val start = android.os.SystemClock.elapsedRealtime()
+            while (true) {
+                elapsedSeconds = ((android.os.SystemClock.elapsedRealtime() - start) / 1000L).toInt()
+                delay(1000)
+            }
+        } else {
+            elapsedSeconds = 0
+        }
+    }
+    val timerText = String.format(
+        Locale.US, "%02d:%02d:%02d",
+        elapsedSeconds / 3600, (elapsedSeconds % 3600) / 60, elapsedSeconds % 60
+    )
 
     LaunchedEffect(isRunning) {
         if (!isRunning) {
@@ -81,6 +104,16 @@ fun MainBottomBar(
                         contentDescription = displayText
                     }
                 )
+                if (isRunning) {
+                    Text(
+                        text = timerText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.semantics {
+                            contentDescription = timerText
+                        }
+                    )
+                }
             }
         }
         FloatingActionButton(

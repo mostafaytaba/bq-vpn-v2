@@ -42,6 +42,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.regex.PatternSyntaxException
+import java.net.URL
 
 private fun applyTestDelayResults(
     servers: List<ServersCache>,
@@ -109,6 +110,9 @@ class MainViewModel(
 
     private val testRequests = MainTestRequests()
     private var bulkTestJob: Job? = null
+
+    // bq VPN: when true, the next completed bulk ping auto-selects the lowest-ping server.
+    private var pendingAutoSelectBest = false
 
     private val initialPageReady = CompletableDeferred<Unit>()
 
@@ -292,6 +296,7 @@ class MainViewModel(
             is MainAction.RemoveServer -> removeServerAndRefresh(action.guid)
             is MainAction.Search -> filterConfig(action.query)
             is MainAction.ImportBatchConfig -> importBatchConfig(action.configText)
+            MainAction.AutoImportFromUrl -> autoImportFromUrl()
             MainAction.LocateHandled -> consumeLocateTarget()
             is MainAction.ShareQRCode -> {
                 val bitmap = dataSource.share2QRCode(action.guid)
@@ -539,6 +544,47 @@ class MainViewModel(
                 }
             }
         }
+    }
+
+    // ---------- bq VPN: auto-import + best-ping selection ----------
+    private fun autoImportFromUrl() {
+        // Only bootstrap when the current group has no servers yet, so relaunching the app
+        // does not repeatedly re-download and duplicate the subscription.
+        val groupId = uiState.value.selectedGroupId
+        if (dataSource.getServerGuidList(groupId).isNotEmpty()) return
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                val text = URL(AppConfig.BQ_AUTO_IMPORT_URL).readText()
+                if (text.isBlank()) return@launch
+                val (count, _) = dataSource.importBatchConfig(text, groupId, true)
+                if (count <= 0) return@launch
+                cacheMutex.withLock { groupDataCache.clear() }
+                withContext(Dispatchers.Main) {
+                    setupGroupTab(forceRefresh = true).join()
+                    pendingAutoSelectBest = true
+                    testAllRealPing()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                LogUtil.e(AppConfig.TAG, "bq auto-import from URL failed", e)
+            }
+        }
+    }
+
+    private suspend fun selectBestPingServer() {
+        val groupId = uiState.value.selectedGroupId
+        var bestGuid: String? = null
+        var lowestPing = Long.MAX_VALUE
+        for (guid in dataSource.getServerGuidList(groupId)) {
+            val ping = dataSource.decodeAffiliationInfo(guid)?.testDelayMillis ?: continue
+            if (ping >= AppConfig.BQ_AUTO_IMPORT_MIN_PING_MS && ping < lowestPing) {
+                lowestPing = ping
+                bestGuid = guid
+            }
+        }
+        val chosen = bestGuid ?: return
+        withContext(Dispatchers.Main) { updateSelectedGuid(chosen) }
     }
 
     private fun importConfigViaSub(subId: String) {
@@ -904,6 +950,10 @@ class MainViewModel(
         viewModelScope.launch(ioDispatcher) {
             cacheMutex.withLock { groupDataCache.clear() }
             reloadAllGroups(_uiState.value.groups.map { it.id })
+            if (pendingAutoSelectBest) {
+                pendingAutoSelectBest = false
+                selectBestPingServer()
+            }
         }
     }
 

@@ -68,5 +68,8 @@ sealed interface MainAction {
 
     data class ImportBatchConfig(val configText: String) : MainAction
 
+    /** bq VPN: fetch a subscription URL, import it, then auto-select the lowest-ping server. */
+    data object AutoImportFromUrl : MainAction
+
     data object LocateHandled : MainAction
 }

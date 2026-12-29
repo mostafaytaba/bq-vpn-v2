@@ -7,6 +7,12 @@ object AppConfig {
     const val ANG_PACKAGE = BuildConfig.APPLICATION_ID
     const val TAG = BuildConfig.APPLICATION_ID
 
+    // bq VPN: auto-import a public subscription on first launch and select the best server.
+    const val BQ_AUTO_IMPORT_URL =
+        "https://raw.githubusercontent.com/Kwinshadow/TelegramV2rayCollector/main/sublinks/vless.txt"
+    /** Ignore servers with a measured delay below this value (ms); they are treated as invalid. */
+    const val BQ_AUTO_IMPORT_MIN_PING_MS = 100L
+
     /** Directory names used in the app's file system. */
     const val DIR_ASSETS = "assets"
 
