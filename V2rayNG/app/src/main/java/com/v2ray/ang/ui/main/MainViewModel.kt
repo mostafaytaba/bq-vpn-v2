@@ -11,6 +11,7 @@ import com.v2ray.ang.dto.GroupMapItem
 import com.v2ray.ang.dto.LocateTarget
 import com.v2ray.ang.dto.RealPingResult
 import com.v2ray.ang.dto.TestServiceMessage
+import com.v2ray.ang.dto.UrlContentRequest
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.dto.entities.ServersCache
 import com.v2ray.ang.dto.entities.SubscriptionCache
@@ -20,6 +21,7 @@ import com.v2ray.ang.extension.matchesPattern
 import com.v2ray.ang.extension.moveItem
 import com.v2ray.ang.handler.SubscriptionInfoParser
 import com.v2ray.ang.ui.base.BaseViewModel
+import com.v2ray.ang.util.HttpUtil
 import com.v2ray.ang.util.LogUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -42,7 +44,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.regex.PatternSyntaxException
-import java.net.URL
 
 private fun applyTestDelayResults(
     servers: List<ServersCache>,
@@ -552,17 +553,35 @@ class MainViewModel(
         // does not repeatedly re-download and duplicate the subscription.
         val groupId = uiState.value.selectedGroupId
         if (dataSource.getServerGuidList(groupId).isNotEmpty()) return
+        // Throttle: a dead or unreachable source must not trigger a fetch on every launch.
+        val now = System.currentTimeMillis()
+        if (now - dataSource.getLastAutoImportAttemptMs() < AppConfig.BQ_AUTO_IMPORT_RETRY_INTERVAL_MS) return
+        dataSource.setAutoImportAttemptNow()
         viewModelScope.launch(ioDispatcher) {
             try {
-                val text = URL(AppConfig.BQ_AUTO_IMPORT_URL).readText()
+                // Bounded connect/read timeout: the previous URL.readText() could hang forever
+                // on networks where the host is slow or blocked.
+                val text = HttpUtil.getUrlContentWithUserAgent(
+                    UrlContentRequest(
+                        url = AppConfig.BQ_AUTO_IMPORT_URL,
+                        timeout = AppConfig.BQ_AUTO_IMPORT_FETCH_TIMEOUT_MS,
+                        userAgent = "bq-vpn",
+                    )
+                )
                 if (text.isBlank()) return@launch
                 val (count, _) = dataSource.importBatchConfig(text, groupId, true)
                 if (count <= 0) return@launch
                 cacheMutex.withLock { groupDataCache.clear() }
                 withContext(Dispatchers.Main) {
                     setupGroupTab(forceRefresh = true).join()
-                    pendingAutoSelectBest = true
-                    testAllRealPing()
+                    // Fast TCP ping over a bounded subset instead of a full real-ping sweep of
+                    // every imported server: a full sweep of a large free subscription could keep
+                    // the test service busy for minutes right after launch.
+                    val started = testAllRealPing(
+                        onlyTcp = true,
+                        serverLimit = AppConfig.BQ_AUTO_IMPORT_PING_LIMIT,
+                    )
+                    if (started) pendingAutoSelectBest = true
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -573,14 +592,15 @@ class MainViewModel(
     }
 
     private suspend fun selectBestPingServer() {
-        val groupId = uiState.value.selectedGroupId
+        // Test results are already flushed into the in-memory group state by
+        // flushPendingTestResults(); reading it avoids decoding every server from MMKV again.
         var bestGuid: String? = null
         var lowestPing = Long.MAX_VALUE
-        for (guid in dataSource.getServerGuidList(groupId)) {
-            val ping = dataSource.decodeAffiliationInfo(guid)?.testDelayMillis ?: continue
+        for (server in currentServers()) {
+            val ping = server.testDelayMillis
             if (ping >= AppConfig.BQ_AUTO_IMPORT_MIN_PING_MS && ping < lowestPing) {
                 lowestPing = ping
-                bestGuid = guid
+                bestGuid = server.guid
             }
         }
         val chosen = bestGuid ?: return
@@ -862,6 +882,9 @@ class MainViewModel(
 
     // ---------- Testing ----------
     fun cancelAllPing() {
+        // A cancelled or superseded bulk test never reaches onTestsFinished(), so the
+        // auto-selection request must not survive it and fire on a later manual test.
+        pendingAutoSelectBest = false
         bulkTestJob?.cancel()
         bulkTestJob = null
         testRequests.cancelBulk()
@@ -881,22 +904,26 @@ class MainViewModel(
         }
     }
 
-    fun testAllRealPing(onlyTcp: Boolean = false) {
+    fun testAllRealPing(onlyTcp: Boolean = false, serverLimit: Int = 0): Boolean {
         cancelAllPing()
         val groupId = uiState.value.selectedGroupId
         val servers = currentServers()
         if (servers.isEmpty()) {
-            return
+            return false
         }
-        val serverGuids = servers.map { it.guid }
+        // With a limit, only the first N servers are tested and the cached results of the
+        // remaining servers are preserved instead of being wiped for a sweep that never runs.
+        val testedServers = if (serverLimit > 0) servers.take(serverLimit) else servers
+        val serverGuids = testedServers.map { it.guid }
+        val testedGuidSet = serverGuids.toHashSet()
         mutableServerGroupState(groupId).update { current ->
             current.copy(
                 servers = current.servers.map { server ->
-                    if (server.testDelayMillis == 0L) server
+                    if (server.guid !in testedGuidSet || server.testDelayMillis == 0L) server
                     else server.copy(testDelayMillis = 0L)
                 },
                 rows = current.rows.map { row ->
-                    if (row.testDelayMillis == 0L) row
+                    if (row.guid !in testedGuidSet || row.testDelayMillis == 0L) row
                     else row.copy(testDelayMillis = 0L)
                 }
             )
@@ -905,7 +932,7 @@ class MainViewModel(
         val message = TestServiceMessage(
             key = AppConfig.MSG_MEASURE_CONFIG_START,
             subscriptionId = groupId,
-            serverGuids = if (keywordFilter.isNotEmpty()) serverGuids else emptyList(),
+            serverGuids = if (serverLimit > 0 || keywordFilter.isNotEmpty()) serverGuids else emptyList(),
             onlyTcp = onlyTcp
         )
         _uiState.update {
@@ -917,11 +944,10 @@ class MainViewModel(
         bulkTestJob = viewModelScope.launch {
             withContext(ioDispatcher) {
                 dataSource.clearAllTestDelayResults(serverGuids)
-                val resetGuids = serverGuids.toHashSet()
                 cacheMutex.withLock {
                     groupDataCache[groupId]?.let { cached ->
                         groupDataCache[groupId] = cached.map { server ->
-                            if (server.guid !in resetGuids || server.testDelayMillis == 0L) server
+                            if (server.guid !in testedGuidSet || server.testDelayMillis == 0L) server
                             else server.copy(testDelayMillis = 0L)
                         }
                     }
@@ -929,6 +955,7 @@ class MainViewModel(
             }
             dataSource.sendMsg2TestService(message, request.id)
         }
+        return true
     }
 
     private fun cancelPendingTestResults() {
@@ -947,12 +974,17 @@ class MainViewModel(
     private fun onTestsFinished(requestId: String) {
         if (testRequests.completeBulk(requestId) == null) return
         resetTestStatus()
+        val autoSelect = pendingAutoSelectBest
+        pendingAutoSelectBest = false
         viewModelScope.launch(ioDispatcher) {
-            cacheMutex.withLock { groupDataCache.clear() }
-            reloadAllGroups(_uiState.value.groups.map { it.id })
-            if (pendingAutoSelectBest) {
-                pendingAutoSelectBest = false
+            if (autoSelect) {
+                // flushPendingTestResults() already applied the measured delays to the group's
+                // in-memory state and cache, so the best server can be chosen without the
+                // expensive full cache clear and all-groups reload.
                 selectBestPingServer()
+            } else {
+                cacheMutex.withLock { groupDataCache.clear() }
+                reloadAllGroups(_uiState.value.groups.map { it.id })
             }
         }
     }

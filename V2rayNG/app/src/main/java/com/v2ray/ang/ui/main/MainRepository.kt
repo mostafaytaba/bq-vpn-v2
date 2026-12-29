@@ -180,6 +180,13 @@ class MainRepository(
     override fun clearAllTestDelayResults(guids: List<String>) =
         MmkvManager.clearAllTestDelayResults(guids)
 
+    override fun getLastAutoImportAttemptMs(): Long =
+        MmkvManager.decodeSettingsLong(AppConfig.KEY_BQ_LAST_AUTO_IMPORT_MS, 0L)
+
+    override fun setAutoImportAttemptNow() {
+        MmkvManager.encodeSettings(AppConfig.KEY_BQ_LAST_AUTO_IMPORT_MS, System.currentTimeMillis())
+    }
+
     override fun sortByTestResultsForSub(subId: String) {
         AngConfigManager.sortByTestResultsForSub(subId)
     }

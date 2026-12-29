@@ -12,6 +12,14 @@ object AppConfig {
         "https://raw.githubusercontent.com/Kwinshadow/TelegramV2rayCollector/main/sublinks/vless.txt"
     /** Ignore servers with a measured delay below this value (ms); they are treated as invalid. */
     const val BQ_AUTO_IMPORT_MIN_PING_MS = 100L
+    /** Connect/read timeout (ms) for the auto-import subscription fetch. */
+    const val BQ_AUTO_IMPORT_FETCH_TIMEOUT_MS = 15000
+    /** Maximum number of servers pinged by the startup auto-selection sweep. */
+    const val BQ_AUTO_IMPORT_PING_LIMIT = 20
+    /** Minimum interval between auto-import attempts, so a dead source is not retried on every launch. */
+    const val BQ_AUTO_IMPORT_RETRY_INTERVAL_MS = 6L * 60L * 60L * 1000L
+    /** Settings key holding the timestamp (ms) of the last auto-import attempt. */
+    const val KEY_BQ_LAST_AUTO_IMPORT_MS = "bq_last_auto_import_ms"
 
     /** Directory names used in the app's file system. */
     const val DIR_ASSETS = "assets"
